@@ -1,28 +1,91 @@
 """
-Módulo de gestión de productos
-CRUD completo para el catálogo de la tienda
+Módulo de gestión de la tienda
+CRUD de productos y categorías, y registro de ventas.
 """
 
-from database import get_session, Producto, Categoria, Transaccion
+from __future__ import annotations
+
+from collections import Counter
+from dataclasses import dataclass
 from datetime import datetime
-from typing import List, Optional
+from typing import Iterable
+
+from sqlalchemy import func
 from sqlalchemy.orm import joinedload
 
+from database import Categoria, Producto, Transaccion, get_session
+
+# Campos que se pueden cambiar desde actualizar_producto (evita que se
+# sobrescriban id, fechas u otros atributos internos).
+CAMPOS_EDITABLES = frozenset(
+    {
+        "nombre",
+        "descripcion",
+        "precio_costo",
+        "precio_venta",
+        "stock",
+        "categoria_id",
+        "talla",
+        "color",
+        "marca",
+        "imagen_url",
+    }
+)
+
+
+class ErrorValidacion(ValueError):
+    """Datos de entrada no válidos."""
+
+
+class StockInsuficiente(ErrorValidacion):
+    """No hay stock suficiente para completar una venta."""
+
+
+@dataclass(frozen=True)
+class ItemVenta:
+    producto_id: int
+    cantidad: int
+
+
+def validar_producto(nombre: str, precio_costo: float, precio_venta: float, stock: int) -> None:
+    """Lanza ErrorValidacion si los datos de un producto no tienen sentido."""
+    if not nombre or not nombre.strip():
+        raise ErrorValidacion("El nombre es obligatorio.")
+    if precio_costo is None or precio_costo < 0:
+        raise ErrorValidacion("El costo no puede ser negativo.")
+    if precio_venta is None or precio_venta <= 0:
+        raise ErrorValidacion("El precio de venta debe ser mayor que 0.")
+    if precio_venta < precio_costo:
+        raise ErrorValidacion("El precio de venta no puede ser menor que el costo.")
+    if stock is None or stock < 0:
+        raise ErrorValidacion("El stock no puede ser negativo.")
+
+
 class GestorProductos:
-    def __init__(self, db_path='tienda.db'):
+    def __init__(self, db_path: str | None = None):
         self.db_path = db_path
-    
+
     def obtener_session(self):
         return get_session(self.db_path)
-    
-    def crear_producto(self, nombre, descripcion, precio_costo, precio_venta, 
-                       stock, categoria_id, talla=None, color=None, 
-                       marca=None, imagen_url=None):
+
+    def crear_producto(
+        self,
+        nombre: str,
+        descripcion: str | None,
+        precio_costo: float,
+        precio_venta: float,
+        stock: int,
+        categoria_id: int | None,
+        talla: str | None = None,
+        color: str | None = None,
+        marca: str | None = None,
+        imagen_url: str | None = None,
+    ) -> Producto:
         """Crear un nuevo producto"""
-        session = self.obtener_session()
-        try:
+        validar_producto(nombre, precio_costo, precio_venta, stock)
+        with self.obtener_session() as session:
             producto = Producto(
-                nombre=nombre,
+                nombre=nombre.strip(),
                 descripcion=descripcion,
                 precio_costo=precio_costo,
                 precio_venta=precio_venta,
@@ -31,276 +94,308 @@ class GestorProductos:
                 talla=talla,
                 color=color,
                 marca=marca,
-                imagen_url=imagen_url
+                imagen_url=imagen_url,
             )
             session.add(producto)
             session.commit()
-            session.refresh(producto)
-            return producto
-        finally:
-            session.close()
-    
-    def obtener_producto(self, producto_id):
+            return self._cargar(session, producto.id)
+
+    @staticmethod
+    def _cargar(session, producto_id: int) -> Producto | None:
+        return (
+            session.query(Producto)
+            .options(joinedload(Producto.categoria))
+            .filter(Producto.id == producto_id)
+            .first()
+        )
+
+    def obtener_producto(self, producto_id: int) -> Producto | None:
         """Obtener un producto por ID"""
-        session = self.obtener_session()
-        try:
-            return session.query(Producto).options(
-                joinedload(Producto.categoria)
-            ).filter(Producto.id == producto_id).first()
-        finally:
-            session.close()
-    
-    def obtener_todos_productos(self, activos_only=True):
+        with self.obtener_session() as session:
+            return self._cargar(session, producto_id)
+
+    def obtener_todos_productos(self, activos_only: bool = True) -> list[Producto]:
         """Obtener todos los productos"""
-        session = self.obtener_session()
-        try:
-            query = session.query(Producto).options(
-                joinedload(Producto.categoria)
-            ).order_by(Producto.fecha_creacion.desc())
+        with self.obtener_session() as session:
+            query = (
+                session.query(Producto)
+                .options(joinedload(Producto.categoria))
+                .order_by(Producto.fecha_creacion.desc())
+            )
             if activos_only:
-                query = query.filter(Producto.activo == True)
+                query = query.filter(Producto.activo.is_(True))
             return query.all()
-        finally:
-            session.close()
-    
-    def buscar_productos(self, termino, categoria_id=None, talla=None, 
-                         color=None, marca=None, min_precio=None, max_precio=None):
+
+    def buscar_productos(
+        self,
+        termino: str | None,
+        categoria_id: int | None = None,
+        talla: str | None = None,
+        color: str | None = None,
+        marca: str | None = None,
+        min_precio: float | None = None,
+        max_precio: float | None = None,
+    ) -> list[Producto]:
         """Búsqueda avanzada de productos"""
-        session = self.obtener_session()
-        try:
-            query = session.query(Producto).options(
-                joinedload(Producto.categoria)
-            ).filter(Producto.activo == True)
-            
+        with self.obtener_session() as session:
+            query = (
+                session.query(Producto)
+                .options(joinedload(Producto.categoria))
+                .filter(Producto.activo.is_(True))
+            )
             if termino:
+                patron = f"%{termino}%"
                 query = query.filter(
-                    (Producto.nombre.ilike(f'%{termino}%')) |
-                    (Producto.descripcion.ilike(f'%{termino}%')) |
-                    (Producto.marca.ilike(f'%{termino}%'))
+                    Producto.nombre.ilike(patron)
+                    | Producto.descripcion.ilike(patron)
+                    | Producto.marca.ilike(patron)
                 )
-            
             if categoria_id:
                 query = query.filter(Producto.categoria_id == categoria_id)
-            
             if talla:
                 query = query.filter(Producto.talla == talla)
-            
             if color:
-                query = query.filter(Producto.color.ilike(f'%{color}%'))
-            
+                query = query.filter(Producto.color.ilike(f"%{color}%"))
             if marca:
-                query = query.filter(Producto.marca.ilike(f'%{marca}%'))
-            
+                query = query.filter(Producto.marca.ilike(f"%{marca}%"))
             if min_precio is not None:
                 query = query.filter(Producto.precio_venta >= min_precio)
-            
             if max_precio is not None:
                 query = query.filter(Producto.precio_venta <= max_precio)
-            
             return query.all()
-        finally:
-            session.close()
-    
-    def actualizar_producto(self, producto_id, **kwargs):
-        """Actualizar un producto existente"""
-        session = self.obtener_session()
-        try:
-            producto = session.query(Producto).filter(Producto.id == producto_id).first()
-            if producto:
-                for key, value in kwargs.items():
-                    if hasattr(producto, key):
-                        setattr(producto, key, value)
-                producto.fecha_actualizacion = datetime.now()
-                session.commit()
-                session.refresh(producto)
-                return producto
-            return None
-        finally:
-            session.close()
-    
-    def eliminar_producto(self, producto_id, soft_delete=True):
+
+    def actualizar_producto(self, producto_id: int, **cambios) -> Producto | None:
+        """Actualizar un producto existente (solo campos de CAMPOS_EDITABLES)."""
+        desconocidos = set(cambios) - CAMPOS_EDITABLES
+        if desconocidos:
+            raise ErrorValidacion(f"Campos no editables: {', '.join(sorted(desconocidos))}")
+        with self.obtener_session() as session:
+            producto = session.get(Producto, producto_id)
+            if producto is None:
+                return None
+            validar_producto(
+                cambios.get("nombre", producto.nombre),
+                cambios.get("precio_costo", producto.precio_costo),
+                cambios.get("precio_venta", producto.precio_venta),
+                cambios.get("stock", producto.stock),
+            )
+            for campo, valor in cambios.items():
+                setattr(producto, campo, valor)
+            producto.fecha_actualizacion = datetime.now()
+            session.commit()
+            return self._cargar(session, producto_id)
+
+    def eliminar_producto(self, producto_id: int, soft_delete: bool = True) -> bool:
         """Eliminar un producto (soft delete por defecto)"""
-        session = self.obtener_session()
-        try:
-            producto = session.query(Producto).filter(Producto.id == producto_id).first()
-            if producto:
-                if soft_delete:
-                    producto.activo = False
-                    producto.fecha_actualizacion = datetime.now()
-                else:
-                    session.delete(producto)
-                session.commit()
-                return True
-            return False
-        finally:
-            session.close()
-    
-    def actualizar_stock(self, producto_id, cantidad, tipo='ajuste'):
-        """Actualizar el stock de un producto"""
-        session = self.obtener_session()
-        try:
-            producto = session.query(Producto).filter(Producto.id == producto_id).first()
-            if producto:
-                producto.stock += cantidad
-                
-                # Registrar transacción
-                transaccion = Transaccion(
+        with self.obtener_session() as session:
+            producto = session.get(Producto, producto_id)
+            if producto is None:
+                return False
+            if soft_delete:
+                producto.activo = False
+                producto.fecha_actualizacion = datetime.now()
+            else:
+                session.delete(producto)
+            session.commit()
+            return True
+
+    def actualizar_stock(self, producto_id: int, cantidad: int, tipo: str = "ajuste") -> Producto | None:
+        """Sumar (o restar, con cantidad negativa) unidades al stock."""
+        with self.obtener_session() as session:
+            producto = session.get(Producto, producto_id)
+            if producto is None:
+                return None
+            if producto.stock + cantidad < 0:
+                raise StockInsuficiente(f"'{producto.nombre}' quedaría con stock negativo.")
+            producto.stock += cantidad
+            session.add(
+                Transaccion(
                     tipo=tipo,
                     producto_id=producto_id,
                     cantidad=cantidad,
                     precio_unitario=producto.precio_venta,
                     total=cantidad * producto.precio_venta,
-                    fecha=datetime.now()
+                    fecha=datetime.now(),
                 )
-                session.add(transaccion)
-                session.commit()
-                session.refresh(producto)
-                return producto
-            return None
-        finally:
-            session.close()
-    
-    def obtener_productos_bajo_stock(self, limite=5):
+            )
+            session.commit()
+            return self._cargar(session, producto_id)
+
+    def obtener_productos_bajo_stock(self, limite: int = 5) -> list[Producto]:
         """Obtener productos con stock bajo"""
-        session = self.obtener_session()
-        try:
-            return session.query(Producto).options(
-                joinedload(Producto.categoria)
-            ).filter(
-                Producto.activo == True,
-                Producto.stock <= limite
-            ).order_by(Producto.stock.asc()).all()
-        finally:
-            session.close()
+        with self.obtener_session() as session:
+            return (
+                session.query(Producto)
+                .options(joinedload(Producto.categoria))
+                .filter(Producto.activo.is_(True), Producto.stock <= limite)
+                .order_by(Producto.stock.asc())
+                .all()
+            )
+
 
 class GestorCategorias:
-    def __init__(self, db_path='tienda.db'):
+    def __init__(self, db_path: str | None = None):
         self.db_path = db_path
-    
+
     def obtener_session(self):
         return get_session(self.db_path)
-    
-    def crear_categoria(self, nombre, descripcion=None):
+
+    def crear_categoria(self, nombre: str, descripcion: str | None = None) -> Categoria:
         """Crear una nueva categoría"""
-        session = self.obtener_session()
-        try:
+        if not nombre or not nombre.strip():
+            raise ErrorValidacion("El nombre de la categoría es obligatorio.")
+        nombre = nombre.strip()
+        with self.obtener_session() as session:
+            if session.query(Categoria).filter(Categoria.nombre == nombre).first():
+                raise ErrorValidacion(f"Ya existe la categoría '{nombre}'.")
             categoria = Categoria(nombre=nombre, descripcion=descripcion)
             session.add(categoria)
             session.commit()
-            session.refresh(categoria)
             return categoria
-        finally:
-            session.close()
-    
-    def obtener_todas_categorias(self):
-        """Obtener todas las categorías"""
-        session = self.obtener_session()
-        try:
-            return session.query(Categoria).options(
-                joinedload(Categoria.productos)
-            ).order_by(Categoria.nombre).all()
-        finally:
-            session.close()
-    
-    def actualizar_categoria(self, categoria_id, nombre=None, descripcion=None):
+
+    def obtener_todas_categorias(self) -> list[Categoria]:
+        """Obtener todas las categorías con sus productos."""
+        with self.obtener_session() as session:
+            return (
+                session.query(Categoria)
+                .options(joinedload(Categoria.productos))
+                .order_by(Categoria.nombre)
+                .all()
+            )
+
+    def actualizar_categoria(
+        self, categoria_id: int, nombre: str | None = None, descripcion: str | None = None
+    ) -> Categoria | None:
         """Actualizar una categoría"""
-        session = self.obtener_session()
-        try:
-            categoria = session.query(Categoria).filter(Categoria.id == categoria_id).first()
-            if categoria:
-                if nombre:
-                    categoria.nombre = nombre
-                if descripcion:
-                    categoria.descripcion = descripcion
-                session.commit()
-                session.refresh(categoria)
-                return categoria
-            return None
-        finally:
-            session.close()
-    
-    def eliminar_categoria(self, categoria_id):
-        """Eliminar una categoría (si no tiene productos)"""
-        session = self.obtener_session()
-        try:
-            categoria = session.query(Categoria).options(
-                joinedload(Categoria.productos)
-            ).filter(Categoria.id == categoria_id).first()
-            if categoria:
-                if len(categoria.productos) == 0:
-                    session.delete(categoria)
-                    session.commit()
-                    return True
-                else:
-                    return False  # Tiene productos asociados
-            return False
-        finally:
-            session.close()
+        with self.obtener_session() as session:
+            categoria = session.get(Categoria, categoria_id)
+            if categoria is None:
+                return None
+            if nombre:
+                categoria.nombre = nombre.strip()
+            if descripcion:
+                categoria.descripcion = descripcion
+            session.commit()
+            return categoria
+
+    def eliminar_categoria(self, categoria_id: int) -> bool:
+        """Eliminar una categoría (solo si no tiene productos activos)."""
+        with self.obtener_session() as session:
+            categoria = session.get(Categoria, categoria_id)
+            if categoria is None:
+                return False
+            if any(p.activo for p in categoria.productos):
+                return False
+            for producto in categoria.productos:
+                producto.categoria_id = None
+            session.delete(categoria)
+            session.commit()
+            return True
+
 
 class GestorTransacciones:
-    def __init__(self, db_path='tienda.db'):
+    def __init__(self, db_path: str | None = None):
         self.db_path = db_path
-    
+
     def obtener_session(self):
         return get_session(self.db_path)
-    
-    def registrar_venta(self, producto_id, cantidad, cliente=None, notas=None):
-        """Registrar una venta"""
-        session = self.obtener_session()
-        try:
-            producto = session.query(Producto).filter(Producto.id == producto_id).first()
-            if producto and producto.stock >= cantidad:
-                producto.stock -= cantidad
-                
+
+    def registrar_venta(
+        self, producto_id: int, cantidad: int, cliente: str | None = None, notas: str | None = None
+    ) -> Transaccion:
+        """Registrar la venta de un solo producto."""
+        return self.registrar_venta_carrito([ItemVenta(producto_id, cantidad)], cliente, notas)[0]
+
+    def registrar_venta_carrito(
+        self, items: Iterable[ItemVenta], cliente: str | None = None, notas: str | None = None
+    ) -> list[Transaccion]:
+        """Registrar todas las líneas de un carrito como una sola operación.
+
+        Si algún producto no existe o no tiene stock suficiente (sumando todas
+        las líneas del mismo producto), no se registra ninguna venta.
+        """
+        items = list(items)
+        if not items:
+            raise ErrorValidacion("El carrito está vacío.")
+        if any(it.cantidad <= 0 for it in items):
+            raise ErrorValidacion("Las cantidades deben ser mayores que 0.")
+
+        pedido: Counter[int] = Counter()
+        for it in items:
+            pedido[it.producto_id] += it.cantidad
+
+        with self.obtener_session() as session:
+            productos = {}
+            for producto_id, cantidad in pedido.items():
+                producto = session.get(Producto, producto_id)
+                if producto is None or not producto.activo:
+                    raise ErrorValidacion(f"El producto {producto_id} no existe.")
+                if producto.stock < cantidad:
+                    raise StockInsuficiente(
+                        f"Stock insuficiente para '{producto.nombre}': "
+                        f"pides {cantidad}, hay {producto.stock}."
+                    )
+                productos[producto_id] = producto
+
+            transacciones = []
+            for it in items:
+                producto = productos[it.producto_id]
+                producto.stock -= it.cantidad
                 transaccion = Transaccion(
-                    tipo='venta',
-                    producto_id=producto_id,
-                    cantidad=-cantidad,
+                    tipo="venta",
+                    producto_id=it.producto_id,
+                    cantidad=-it.cantidad,
                     precio_unitario=producto.precio_venta,
-                    total=cantidad * producto.precio_venta,
+                    total=it.cantidad * producto.precio_venta,
                     cliente=cliente,
-                    notas=notas
+                    notas=notas,
                 )
                 session.add(transaccion)
-                session.commit()
-                session.refresh(producto)
-                return transaccion
-            return None
-        finally:
-            session.close()
-    
-    def obtener_todas_transacciones(self, limite=100):
-        """Obtener todas las transacciones"""
-        session = self.obtener_session()
-        try:
-            return session.query(Transaccion).options(
-                joinedload(Transaccion.producto)
-            ).order_by(
-                Transaccion.fecha.desc()
-            ).limit(limite).all()
-        finally:
-            session.close()
-    
-    def obtener_transacciones_por_fecha(self, fecha_inicio, fecha_fin):
+                transacciones.append(transaccion)
+            session.commit()
+            return transacciones
+
+    def obtener_todas_transacciones(self, limite: int = 100) -> list[Transaccion]:
+        """Obtener las últimas transacciones"""
+        with self.obtener_session() as session:
+            return (
+                session.query(Transaccion)
+                .options(joinedload(Transaccion.producto))
+                .order_by(Transaccion.fecha.desc(), Transaccion.id.desc())
+                .limit(limite)
+                .all()
+            )
+
+    def obtener_ultimas_ventas(self, limite: int = 5) -> list[Transaccion]:
+        """Obtener las últimas ventas"""
+        with self.obtener_session() as session:
+            return (
+                session.query(Transaccion)
+                .options(joinedload(Transaccion.producto))
+                .filter(Transaccion.tipo == "venta")
+                .order_by(Transaccion.fecha.desc(), Transaccion.id.desc())
+                .limit(limite)
+                .all()
+            )
+
+    def obtener_transacciones_por_fecha(self, fecha_inicio: datetime, fecha_fin: datetime) -> list[Transaccion]:
         """Obtener transacciones en un rango de fechas"""
-        session = self.obtener_session()
-        try:
-            return session.query(Transaccion).filter(
-                Transaccion.fecha >= fecha_inicio,
-                Transaccion.fecha <= fecha_fin
-            ).order_by(Transaccion.fecha.desc()).all()
-        finally:
-            session.close()
-    
+        with self.obtener_session() as session:
+            return (
+                session.query(Transaccion)
+                .filter(Transaccion.fecha >= fecha_inicio, Transaccion.fecha <= fecha_fin)
+                .order_by(Transaccion.fecha.desc())
+                .all()
+            )
+
     def obtener_ventas_totales(self):
-        """Obtener total de ventas"""
-        session = self.obtener_session()
-        try:
-            from sqlalchemy import func
-            resultado = session.query(
-                func.sum(Transaccion.total).label('total'),
-                func.count(Transaccion.id).label('cantidad')
-            ).filter(Transaccion.tipo == 'venta').first()
-            return resultado
-        finally:
-            session.close()
+        """Obtener total de ventas (fila con .total y .cantidad)."""
+        with self.obtener_session() as session:
+            return (
+                session.query(
+                    func.sum(Transaccion.total).label("total"),
+                    func.count(Transaccion.id).label("cantidad"),
+                )
+                .filter(Transaccion.tipo == "venta")
+                .first()
+            )

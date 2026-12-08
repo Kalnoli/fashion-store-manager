@@ -8,7 +8,7 @@ YELLOW='\033[1;33m'
 NC='\033[0m' # No Color
 
 echo -e "${BLUE}╔════════════════════════════════════════════════════════╗${NC}"
-echo -e "${BLUE}║${NC}       ${YELLOW}👗 Fashion Store Manager v1.0${NC}                      ${BLUE}║${NC}"
+echo -e "${BLUE}║${NC}       ${YELLOW}👗 Fashion Store Manager v3.1${NC}               ${BLUE}║${NC}"
 echo -e "${BLUE}║${NC}       Sistema de Gestión de Tienda de Ropa          ${BLUE}║${NC}"
 echo -e "${BLUE}╚════════════════════════════════════════════════════════╝${NC}"
 echo ""
