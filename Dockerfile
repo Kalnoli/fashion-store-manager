@@ -17,7 +17,9 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
 # Código de la app
-COPY app.py database.py gestor.py seed.py seguridad.py ./
+COPY app.py database.py gestor.py seed.py seguridad.py ui.py estado.py paginas.py ./
+COPY vistas/ ./vistas/
+COPY .streamlit/ ./.streamlit/
 
 # Usuario sin privilegios y carpeta de datos (montada como volumen)
 RUN useradd --create-home --uid 1000 appuser \

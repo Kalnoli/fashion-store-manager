@@ -7,8 +7,8 @@ from __future__ import annotations
 
 from collections import Counter
 from dataclasses import dataclass
-from datetime import datetime
-from typing import Iterable
+from datetime import date, datetime, timedelta
+from typing import Iterable, NamedTuple
 
 from sqlalchemy import func
 from sqlalchemy.orm import joinedload
@@ -45,6 +45,19 @@ class StockInsuficiente(ErrorValidacion):
 class ItemVenta:
     producto_id: int
     cantidad: int
+
+
+class VentaDiaria(NamedTuple):
+    dia: date
+    total: float
+    unidades: int
+
+
+class ProductoVendido(NamedTuple):
+    producto_id: int
+    nombre: str
+    unidades: int
+    total: float
 
 
 def validar_producto(nombre: str, precio_costo: float, precio_venta: float, stock: int) -> None:
@@ -399,3 +412,39 @@ class GestorTransacciones:
                 .filter(Transaccion.tipo == "venta")
                 .first()
             )
+
+    def ventas_por_dia(self, dias: int = 30, hasta: date | None = None) -> list[VentaDiaria]:
+        """Total vendido y unidades por día, incluyendo los días sin ventas (en 0)."""
+        hasta = hasta or date.today()
+        desde = hasta - timedelta(days=dias - 1)
+        with self.obtener_session() as session:
+            filas = (
+                session.query(Transaccion.fecha, Transaccion.total, Transaccion.cantidad)
+                .filter(
+                    Transaccion.tipo == "venta",
+                    Transaccion.fecha >= datetime.combine(desde, datetime.min.time()),
+                    Transaccion.fecha < datetime.combine(hasta + timedelta(days=1), datetime.min.time()),
+                )
+                .all()
+            )
+        totales: dict[date, list[float]] = {desde + timedelta(days=i): [0.0, 0] for i in range(dias)}
+        for fecha, total, cantidad in filas:
+            acumulado = totales[fecha.date()]
+            acumulado[0] += total or 0
+            acumulado[1] += abs(cantidad or 0)
+        return [VentaDiaria(dia, round(t, 2), int(u)) for dia, (t, u) in sorted(totales.items())]
+
+    def productos_mas_vendidos(self, limite: int = 5) -> list[ProductoVendido]:
+        """Productos ordenados por unidades vendidas."""
+        unidades = func.sum(-Transaccion.cantidad)
+        with self.obtener_session() as session:
+            filas = (
+                session.query(Producto.id, Producto.nombre, unidades.label("unidades"), func.sum(Transaccion.total))
+                .join(Transaccion, Transaccion.producto_id == Producto.id)
+                .filter(Transaccion.tipo == "venta")
+                .group_by(Producto.id, Producto.nombre)
+                .order_by(unidades.desc(), Producto.nombre)
+                .limit(limite)
+                .all()
+            )
+        return [ProductoVendido(pid, nombre, int(u or 0), round(t or 0, 2)) for pid, nombre, u, t in filas]

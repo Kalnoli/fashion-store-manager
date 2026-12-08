@@ -1,4 +1,4 @@
-# 👗 Fashion Store Manager
+# Fashion Store Manager
 
 [![Tests](https://github.com/Kalnoli/fashion-store-manager/actions/workflows/tests.yml/badge.svg)](https://github.com/Kalnoli/fashion-store-manager/actions/workflows/tests.yml)
 
@@ -6,19 +6,23 @@ Aplicación web para gestionar una tienda de ropa pequeña: catálogo con imáge
 categorías, punto de venta con carrito y reportes de margen. Hecha con **Python, Streamlit,
 SQLAlchemy y SQLite**, y lista para desplegar con **Docker**.
 
-![Dashboard](docs/dashboard.jpg)
+![Resumen](docs/dashboard.jpg)
 
 ## Funcionalidades
 
-- **Dashboard** con productos, valor del inventario, ventas y alertas de stock bajo.
-- **Catálogo** con búsqueda, filtro por categoría, orden, edición y exportación a CSV.
-- **Productos** con precio de costo y de venta, talla, color, marca e imagen (URL o archivo subido).
-- **Punto de venta** con carrito: no deja vender más de lo que hay en stock y registra todas las
-  líneas en una sola operación (si una falla, no se guarda ninguna).
-- **Reportes** de margen y ganancia potencial, con exportación a Excel.
+- **Resumen** con ventas de los últimos 30 días, tendencia frente a la semana anterior, productos
+  más vendidos y una lista de lo que hay que reponer (con reposición en un clic).
+- **Catálogo visual** tipo lookbook: fotos, talla, color, marca y stock con etiqueta de texto y color.
+  Búsqueda, filtro por categoría, orden, edición en ventana y exportación a CSV.
+- **Punto de venta** con tarjetas de producto y carrito: no deja vender más de lo que hay en stock y
+  registra todas las líneas en una sola operación (si una falla, no se guarda ninguna).
+- **Reportes** de ventas por periodo, inventario por categoría y margen, exportables a Excel.
+- **Tema claro y oscuro** con una identidad propia (tipografías Fraunces e Inter, tono terracota).
 - **Acceso con usuario y contraseña** configurables por variables de entorno.
 
 ![Catálogo](docs/catalogo.jpg)
+
+![Punto de venta en tema oscuro](docs/venta.jpg)
 
 ## Probarla en local
 
@@ -53,17 +57,23 @@ reconstruirlo. Para publicarla en internet (Railway, VPS, dominio con HTTPS) sig
 |---|---|---|
 | `APP_USER` | `admin` | Usuario de acceso |
 | `APP_PASSWORD` | *(vacía)* | Contraseña. Si está vacía, la app funciona en modo demo con `admin`/`admin` |
+| `STORE_NAME` | `Fashion Store` | Nombre de la tienda que se muestra en la app |
 | `DB_PATH` | `data/tienda.db` | Ruta del archivo SQLite |
 | `PORT` | `8501` | Puerto (solo en Docker; lo usan Railway y similares) |
 
 ## Estructura
 
 ```
-app.py           Interfaz Streamlit (páginas, formularios, gráficos)
+app.py           Punto de entrada: acceso y navegación
+paginas.py       Páginas del menú lateral
+vistas/          Una vista por página (resumen, catálogo, venta, reportes…)
+ui.py            Componentes visuales compartidos y estilos
+estado.py        Gestores compartidos e inicialización de la base de datos
+.streamlit/      Tema (colores, tipografías) y configuración de Streamlit
 gestor.py        Lógica de negocio: productos, categorías y ventas, con validación
 database.py      Modelos SQLAlchemy y conexión a SQLite
 seguridad.py     Credenciales, escapado de HTML y validación de imágenes
-seed.py          Datos de demostración
+seed.py          Catálogo de ejemplo con fotos y 30 días de ventas
 tests/           Pruebas con pytest
 ```
 
