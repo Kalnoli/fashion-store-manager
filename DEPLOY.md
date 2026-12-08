@@ -13,7 +13,9 @@
 2. Ve a https://railway.app
 3. Crea nuevo proyecto → "Deploy from GitHub repo"
 4. Railway detecta el Dockerfile automáticamente
-5. ✅ Listo — te da una URL tipo `fashion-store.up.railway.app`
+5. En **Variables**, añade `APP_USER` y `APP_PASSWORD` (sin `APP_PASSWORD` la app queda en modo demo con `admin`/`admin`)
+6. En **Volumes**, monta un volumen en `/app/data` para que la base de datos no se pierda en cada despliegue
+7. ✅ Listo — te da una URL tipo `fashion-store.up.railway.app`
 
 Sin pagar un peso para empezar.
 
@@ -39,10 +41,12 @@ sudo usermod -aG docker $USER
 scp -r /ruta/de/tienda_ropa_app root@tu-vps-ip:~/fashion-store
 ```
 
-### 4. Arrancar
+### 4. Definir la contraseña y arrancar
 ```bash
 ssh root@tu-vps-ip
 cd ~/fashion-store
+cp .env.example .env
+nano .env   # cambia APP_PASSWORD
 sudo docker compose up -d --build
 ```
 
@@ -130,5 +134,3 @@ cp data/tienda.db backups/tienda_$(date +%Y%m%d).db
 | **Licencia** | $50-100 | Pago único por tienda |
 
 Con **5 clientes a $20/mes** te entran **$1,200/año** — el VPS te cuesta $72/año.
-
-¿Quieres que lo subamos a Railway ahora mismo y te dé la URL pública? 👊

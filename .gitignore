@@ -2,8 +2,10 @@
 __pycache__/
 *.py[cod]
 venv/
+.venv/
 .env
 *.egg-info/
+.pytest_cache/
 
 # Base de datos
 *.db
@@ -23,6 +25,3 @@ data/
 
 # Logs
 *.log
-
-# Seed temporal
-seed_db.py

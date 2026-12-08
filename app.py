@@ -1,56 +1,49 @@
 """
-Fashion Store Manager v3.0 - Optimizado
-Cache, lazy loading, queries rápidas
+Fashion Store Manager v3.1
+Gestión de tienda de ropa con Streamlit + SQLite.
 """
-import streamlit as st
-import pandas as pd
-import plotly.express as px
+
 from datetime import datetime
 from io import BytesIO
-import base64, os
 
-# ==== DB INIT (una sola vez) ====
-if 'db_ready' not in st.session_state:
-    from database import init_db
-    from gestor import GestorProductos, GestorCategorias, GestorTransacciones
-    init_db('tienda.db')
-    
-    # Seed
-    gc = GestorCategorias()
-    for n,d in [("Camisas","Blusas"),("Pantalones","Jeans"),("Vestidos","Vestidos"),
-                ("Zapatos","Calzado"),("Accesorios","Bolsos"),("Deportivo","Ropa dep."),
-                ("Abrigos","Chaquetas"),("Ropa Interior","Ropa int.")]:
-        try: gc.crear_categoria(n,d)
-        except: pass
-    
-    cats = gc.obtener_todas_categorias()
-    gp = GestorProductos()
-    if len(gp.obtener_todos_productos()) == 0 and cats:
-        IMGS = {
-            'Camisa Oxford Blanca':'https://images.unsplash.com/photo-1596755094514-f87e34085b2c?w=400',
-            'Jeans Slim Fit':'https://images.unsplash.com/photo-1542272454315-4c01d7abdf4a?w=400',
-            'Vestido Floral Verano':'https://images.unsplash.com/photo-1595777457583-95e059d581b8?w=400',
-            'Zapatillas Running':'https://images.unsplash.com/photo-1542291026-7eec264c27ff?w=400',
-            'Bolso de Cuero':'https://images.unsplash.com/photo-1584917865442-de89df76afd3?w=400',
-        }
-        prods = [
-            ('Camisa Oxford Blanca','Clasica',25,45,50,'M','Blanco','Polo'),
-            ('Jeans Slim Fit','Modernos',30,60,40,'32','Azul',"Levi's"),
-            ('Vestido Floral Verano','Ligero',20,55,30,'M','Multicolor','Zara'),
-            ('Zapatillas Running','Deportivas',40,85,25,'42','Negro','Nike'),
-            ('Bolso de Cuero','Elegante',35,75,20,'Unico','Marron','Gucci'),
-        ]
-        for idx,p in enumerate(prods):
-            gp.crear_producto(nombre=p[0],descripcion=p[1],precio_costo=p[2],precio_venta=p[3],
-                              stock=p[4],talla=p[5],color=p[6],marca=p[7],
-                              categoria_id=cats[idx].id,imagen_url=IMGS.get(p[0],''))
-    
-    st.session_state.gestor_prod = gp
-    st.session_state.gestor_cat = gc
+import pandas as pd
+import plotly.express as px
+import streamlit as st
+
+from database import init_db, reset_db
+from gestor import (
+    ErrorValidacion,
+    GestorCategorias,
+    GestorProductos,
+    GestorTransacciones,
+    ItemVenta,
+)
+from seed import cargar_datos_demo
+from seguridad import (
+    cargar_credenciales,
+    credenciales_validas,
+    imagen_a_data_uri,
+    texto_seguro,
+    url_imagen_segura,
+)
+
+UMBRAL_STOCK_BAJO = 10
+METODOS_PAGO = ["Efectivo", "Tarjeta", "Transferencia", "Otro"]
+
+# ==== PAGE CONFIG (debe ser la primera llamada a Streamlit) ====
+st.set_page_config(page_title="Fashion Store", page_icon="👗", layout="wide")
+
+# ==== DB INIT (una vez por sesión) ====
+if "db_ready" not in st.session_state:
+    init_db()
+    cargar_datos_demo()
+    st.session_state.gestor_prod = GestorProductos()
+    st.session_state.gestor_cat = GestorCategorias()
     st.session_state.gestor_trans = GestorTransacciones()
     st.session_state.db_ready = True
 
-# ==== CACHE DECORATOR para queries ====
+
+# ==== CACHE de consultas en session_state ====
 def cached_data(func):
     """Cachea datos en session_state para no recargar en cada rerun"""
     key = f"_cache_{func.__name__}"
@@ -58,31 +51,34 @@ def cached_data(func):
         st.session_state[key] = func()
     return lambda: st.session_state[key]
 
+
 @cached_data
 def get_productos():
     return st.session_state.gestor_prod.obtener_todos_productos()
+
 
 @cached_data
 def get_categorias():
     return st.session_state.gestor_cat.obtener_todas_categorias()
 
+
 @cached_data
 def get_ventas():
     return st.session_state.gestor_trans.obtener_ventas_totales()
 
+
 @cached_data
 def get_bajo_stock():
-    return st.session_state.gestor_prod.obtener_productos_bajo_stock(10)
+    return st.session_state.gestor_prod.obtener_productos_bajo_stock(UMBRAL_STOCK_BAJO)
+
 
 def invalidate_cache():
     for k in list(st.session_state.keys()):
-        if k.startswith('_cache_'):
+        if k.startswith("_cache_"):
             del st.session_state[k]
 
-# ==== PAGE CONFIG (rápido) ====
-st.set_page_config(page_title="Fashion Store", page_icon="👗", layout="wide")
 
-# ==== CSS MINIFICADO + DARK MODE ====
+# ==== CSS ====
 st.markdown("""<style>
 @import url('https://fonts.googleapis.com/css2?family=Poppins:wght@400;600;700;800&display=swap');
 *{font-family:'Poppins',sans-serif;box-sizing:border-box}
@@ -135,24 +131,38 @@ section[data-testid="stSidebar"]{animation:fL .3s ease-out}
 }</style>""", unsafe_allow_html=True)
 
 # ==== LOGIN ====
-if 'logged_in' not in st.session_state: st.session_state.logged_in = False
-if 'cart' not in st.session_state: st.session_state.cart = []
+credenciales = cargar_credenciales()
+if "logged_in" not in st.session_state:
+    st.session_state.logged_in = False
+if "cart" not in st.session_state:
+    st.session_state.cart = []
 
 if not st.session_state.logged_in:
     st.markdown('<div class="login-bg"></div>', unsafe_allow_html=True)
-    _,c2,_ = st.columns([1,2,1])
+    _, c2, _ = st.columns([1, 2, 1])
     with c2:
         st.markdown('<div class="login-card">', unsafe_allow_html=True)
-        st.markdown('<div class="login-icon">👗</div><div class="login-title">Fashion Store</div><div class="login-sub">Gestión de Tienda de Ropa</div>', unsafe_allow_html=True)
+        st.markdown(
+            '<div class="login-icon">👗</div><div class="login-title">Fashion Store</div>'
+            '<div class="login-sub">Gestión de Tienda de Ropa</div>',
+            unsafe_allow_html=True,
+        )
         with st.form("lf"):
-            st.text_input("👤 Usuario", value="admin", key="lu")
-            st.text_input("🔒 Contraseña", type="password", value="admin", key="lp")
-            if st.form_submit_button("🚀 Iniciar Sesión", width='stretch', type="primary"):
-                if st.session_state.lu == "admin" and st.session_state.lp == "admin":
-                    st.session_state.logged_in = True; st.rerun()
-                else: st.error("❌ Incorrecto")
-        st.markdown('<p style="color:rgba(255,255,255,.35);font-size:.78rem;margin-top:15px">admin / admin</p>', unsafe_allow_html=True)
-        st.markdown('</div>', unsafe_allow_html=True)
+            usuario = st.text_input("👤 Usuario", key="lu")
+            password = st.text_input("🔒 Contraseña", type="password", key="lp")
+            if st.form_submit_button("🚀 Iniciar Sesión", width="stretch", type="primary"):
+                if credenciales_validas(credenciales, usuario, password):
+                    st.session_state.logged_in = True
+                    st.rerun()
+                else:
+                    st.error("❌ Usuario o contraseña incorrectos")
+        if credenciales.modo_demo:
+            st.markdown(
+                '<p style="color:rgba(255,255,255,.5);font-size:.78rem;margin-top:15px">'
+                "Modo demo: usuario <b>admin</b>, contraseña <b>admin</b></p>",
+                unsafe_allow_html=True,
+            )
+        st.markdown("</div>", unsafe_allow_html=True)
     st.stop()
 
 # ==== APP ====
@@ -163,7 +173,11 @@ st.markdown("---")
 # Sidebar
 st.sidebar.title("🧭 Navegación")
 st.sidebar.markdown("---")
-opcion = st.sidebar.radio("Selecciona:", ["📊 Dashboard","📦 Catálogo","➕ Nuevo","🏷️ Cats","💰 Venta","📈 Reportes","⚙️ Config"], key="nav")
+opcion = st.sidebar.radio(
+    "Selecciona:",
+    ["📊 Dashboard", "📦 Catálogo", "➕ Nuevo", "🏷️ Categorías", "💰 Venta", "📈 Reportes", "⚙️ Config"],
+    key="nav",
+)
 st.sidebar.markdown("---")
 st.sidebar.markdown("### 📱 Info")
 
@@ -175,221 +189,375 @@ vi = get_ventas()
 st.sidebar.metric("Productos", len(prods))
 st.sidebar.metric("Categorías", len(cats))
 st.sidebar.metric("Ventas", f"${vi.total:.2f}" if vi.total else "$0.00")
-if st.sidebar.button("🚪 Salir", width='stretch'):
-    st.session_state.logged_in = False; st.session_state.cart = []; st.rerun()
+if st.sidebar.button("🚪 Salir", width="stretch"):
+    st.session_state.logged_in = False
+    st.session_state.cart = []
+    st.rerun()
 
 bajo = get_bajo_stock()
-if bajo: st.sidebar.warning(f"⚠️ {len(bajo)} bajo stock")
+if bajo:
+    st.sidebar.warning(f"⚠️ {len(bajo)} con stock bajo")
+if credenciales.modo_demo:
+    st.sidebar.info("🔓 Modo demo. Define APP_PASSWORD para proteger el acceso.")
+
 
 def mostrar_producto(p):
-    img = p.imagen_url or ""
-    st.markdown(f"""
+    """Tarjeta de producto. Todo el texto se escapa antes de insertarlo como HTML."""
+    img = url_imagen_segura(p.imagen_url)
+    if img:
+        imagen_html = f"<img src='{img}' class='product-img' alt='{texto_seguro(p.nombre)}'>"
+    else:
+        imagen_html = (
+            '<div class="product-img" style="background:linear-gradient(135deg,var(--cb,#667eea22),'
+            "var(--cb2,#764ba222));display:flex;align-items:center;justify-content:center;"
+            'font-size:2.5rem;border-bottom:1px solid var(--bd,#e5e7eb)">👕</div>'
+        )
+    descripcion = p.descripcion or ""
+    if len(descripcion) > 50:
+        descripcion = descripcion[:50] + "..."
+    meta = " · ".join(
+        x for x in [p.categoria.nombre if p.categoria else "", p.marca or "", p.talla or ""] if x
+    )
+    st.markdown(
+        f"""
     <div class="product-card">
-        {"<img src='"+img+"' class='product-img'>" if img else '<div class="product-img" style="background:linear-gradient(135deg,var(--cb,#667eea22),var(--cb2,#764ba222));display:flex;align-items:center;justify-content:center;font-size:2.5rem;border-bottom:1px solid var(--bd,#e5e7eb)">👕</div>'}
+        {imagen_html}
         <div class="product-body">
-            <h4>{p.nombre}</h4>
-            <p>{p.descripcion[:50]}...</p>
+            <h4>{texto_seguro(p.nombre)}</h4>
+            <p>{texto_seguro(descripcion)}</p>
             <p class="price">${p.precio_venta:.2f} <span class="stock-badge">Stock: {p.stock}</span></p>
-            <p class="meta-info">{p.categoria.nombre if p.categoria else ''} · {p.marca or ''} · {p.talla or ''}</p>
+            <p class="meta-info">{texto_seguro(meta)}</p>
         </div>
-    </div>""", unsafe_allow_html=True)
+    </div>""",
+        unsafe_allow_html=True,
+    )
 
-def img_to_base64(f):
-    if f: d=f.getvalue(); return f"data:image/{f.name.split('.')[-1]};base64,{base64.b64encode(d).decode()}"
-    return ""
+
+def imagen_subida(archivo, url_alternativa):
+    """Devuelve la imagen a guardar: el archivo subido (validado) o la URL escrita."""
+    if archivo is None:
+        return url_alternativa.strip() or None
+    return imagen_a_data_uri(archivo.name, archivo.getvalue())
+
 
 # ============================================================
 # DASHBOARD
 # ============================================================
 if opcion == "📊 Dashboard":
     st.header("📊 Dashboard")
-    c1,c2,c3,c4 = st.columns(4)
-    with c1: st.metric("Productos", len(prods))
-    with c2: st.metric("Valor Inv.", f"${sum(p.precio_costo*p.stock for p in prods):,.2f}")
-    with c3: st.metric("Ventas", f"${vi.total:.2f}" if vi.total else "$0.00")
-    with c4: st.metric("Stock Total", sum(p.stock for p in prods))
-    
-    st.markdown("---"); c1,c2 = st.columns(2)
+    c1, c2, c3, c4 = st.columns(4)
+    with c1:
+        st.metric("Productos", len(prods))
+    with c2:
+        st.metric("Valor Inv.", f"${sum(p.precio_costo * p.stock for p in prods):,.2f}")
+    with c3:
+        st.metric("Ventas", f"${vi.total:.2f}" if vi.total else "$0.00")
+    with c4:
+        st.metric("Stock Total", sum(p.stock for p in prods))
+
+    st.markdown("---")
+    c1, c2 = st.columns(2)
     with c1:
         st.subheader("📦 Por Categoría")
-        if cats and prods:
-            cc={}
+        if prods:
+            conteo = {}
             for p in prods:
-                cn=p.categoria.nombre if p.categoria else "Sin cat"
-                cc[cn]=cc.get(cn,0)+1
-            fig=px.pie(values=list(cc.values()),names=list(cc.keys()),hole=.4,color_discrete_sequence=px.colors.qualitative.Set3)
-            fig.update_layout(height=350,margin=dict(l=20,r=20,t=30,b=20))
-            st.plotly_chart(fig, width='stretch')
+                nombre_cat = p.categoria.nombre if p.categoria else "Sin categoría"
+                conteo[nombre_cat] = conteo.get(nombre_cat, 0) + 1
+            fig = px.pie(
+                values=list(conteo.values()),
+                names=list(conteo.keys()),
+                hole=0.4,
+                color_discrete_sequence=px.colors.qualitative.Set3,
+            )
+            fig.update_layout(height=350, margin=dict(l=20, r=20, t=30, b=20))
+            st.plotly_chart(fig, width="stretch")
     with c2:
         st.subheader("💵 Margen")
         if prods:
-            df=pd.DataFrame([{'Producto':p.nombre[:18],'Margen %':p.margen_ganancia} for p in prods[:8]])
-            fig=px.bar(df,x='Margen %',y='Producto',orientation='h',color='Margen %',color_continuous_scale='RdYlGn')
-            fig.update_layout(height=350,margin=dict(l=20,r=20,t=30,b=20))
-            st.plotly_chart(fig, width='stretch')
+            df = pd.DataFrame([{"Producto": p.nombre[:18], "Margen %": p.margen_ganancia} for p in prods[:8]])
+            fig = px.bar(df, x="Margen %", y="Producto", orientation="h", color="Margen %", color_continuous_scale="RdYlGn")
+            fig.update_layout(height=350, margin=dict(l=20, r=20, t=30, b=20))
+            st.plotly_chart(fig, width="stretch")
     if bajo:
-        st.markdown("---"); st.subheader("⚠️ Stock Bajo")
-        st.dataframe(pd.DataFrame([{'ID':p.id,'Producto':p.nombre,'Stock':p.stock} for p in bajo]), width='stretch', hide_index=True)
+        st.markdown("---")
+        st.subheader("⚠️ Stock Bajo")
+        st.dataframe(
+            pd.DataFrame([{"ID": p.id, "Producto": p.nombre, "Stock": p.stock} for p in bajo]),
+            width="stretch",
+            hide_index=True,
+        )
 
 # ============================================================
 # CATÁLOGO
 # ============================================================
 elif opcion == "📦 Catálogo":
     st.header("📦 Catálogo")
-    
-    if 'edit_id' in st.session_state and st.session_state.edit_id:
+    ids_categoria = {c.nombre: c.id for c in cats}
+
+    if st.session_state.get("edit_id"):
         pe = st.session_state.gestor_prod.obtener_producto(st.session_state.edit_id)
         if pe:
-            st.markdown("---"); st.subheader(f"✏️ {pe.nombre}")
+            st.markdown("---")
+            st.subheader(f"✏️ {pe.nombre}")
             with st.form("ef"):
-                c1,c2 = st.columns(2)
+                c1, c2 = st.columns(2)
                 with c1:
-                    en=st.text_input("Nombre",value=pe.nombre)
-                    ed=st.text_area("Descripción",value=pe.descripcion or "",height=70)
-                    ec=st.number_input("Costo ($)",value=pe.precio_costo,step=.01,format="%.2f")
-                    ev=st.number_input("Venta ($)",value=pe.precio_venta,step=.01,format="%.2f")
+                    en = st.text_input("Nombre", value=pe.nombre)
+                    ed = st.text_area("Descripción", value=pe.descripcion or "", height=70)
+                    ec = st.number_input("Costo ($)", min_value=0.0, value=float(pe.precio_costo), step=0.01, format="%.2f")
+                    ev = st.number_input("Venta ($)", min_value=0.0, value=float(pe.precio_venta), step=0.01, format="%.2f")
                 with c2:
-                    esk=st.number_input("Stock",value=pe.stock,step=1)
-                    if cats:
-                        cops={c.nombre:c.id for c in cats}
-                        ca=pe.categoria.nombre if pe.categoria else list(cops.keys())[0]
-                        ecat=st.selectbox("Categoría",list(cops.keys()),index=list(cops.keys()).index(ca) if ca in cops else 0)
-                    eta=st.text_input("Talla",value=pe.talla or "")
-                    eco=st.text_input("Color",value=pe.color or "")
-                    ema=st.text_input("Marca",value=pe.marca or "")
-                    eimg=st.text_input("URL Imagen",value=pe.imagen_url or "",placeholder="https://...")
-                upload=st.file_uploader("📸 Subir",type=["jpg","jpeg","png","webp"],key="eiu")
-                if st.form_submit_button("💾 Guardar",width='stretch',type="primary"):
-                    kw={'nombre':en,'descripcion':ed,'precio_costo':ec,'precio_venta':ev,'stock':esk,'talla':eta,'color':eco,'marca':ema}
-                    if cats: kw['categoria_id']=cops[ecat]
-                    kw['imagen_url']=img_to_base64(upload) if upload else eimg
-                    st.session_state.gestor_prod.actualizar_producto(pe.id,**kw)
-                    invalidate_cache(); st.success(f"✅ '{en}' actualizado!"); st.session_state.edit_id=None; st.rerun()
-                if st.form_submit_button("❌ Cancelar",width='stretch'): st.session_state.edit_id=None; st.rerun()
-    
-    c1,c2,c3 = st.columns(3)
-    with c1: busq=st.text_input("🔍","",key="bq")
+                    esk = st.number_input("Stock", min_value=0, value=int(pe.stock or 0), step=1)
+                    ecat = None
+                    if ids_categoria:
+                        nombres = list(ids_categoria.keys())
+                        actual = pe.categoria.nombre if pe.categoria else nombres[0]
+                        ecat = st.selectbox("Categoría", nombres, index=nombres.index(actual) if actual in nombres else 0)
+                    eta = st.text_input("Talla", value=pe.talla or "")
+                    eco = st.text_input("Color", value=pe.color or "")
+                    ema = st.text_input("Marca", value=pe.marca or "")
+                    eimg = st.text_input("URL Imagen", value=pe.imagen_url or "", placeholder="https://...")
+                upload = st.file_uploader("📸 Subir (máx. 2 MB)", type=["jpg", "jpeg", "png", "webp"], key="eiu")
+                guardar = st.form_submit_button("💾 Guardar", width="stretch", type="primary")
+                cancelar = st.form_submit_button("❌ Cancelar", width="stretch")
+            if guardar:
+                try:
+                    cambios = {
+                        "nombre": en,
+                        "descripcion": ed,
+                        "precio_costo": ec,
+                        "precio_venta": ev,
+                        "stock": int(esk),
+                        "talla": eta,
+                        "color": eco,
+                        "marca": ema,
+                        "imagen_url": imagen_subida(upload, eimg),
+                    }
+                    if ecat:
+                        cambios["categoria_id"] = ids_categoria[ecat]
+                    st.session_state.gestor_prod.actualizar_producto(pe.id, **cambios)
+                    invalidate_cache()
+                    st.session_state.edit_id = None
+                    st.rerun()
+                except (ErrorValidacion, ValueError) as e:
+                    st.error(f"❌ {e}")
+            if cancelar:
+                st.session_state.edit_id = None
+                st.rerun()
+
+    c1, c2, c3 = st.columns(3)
+    with c1:
+        busq = st.text_input("🔍 Buscar", "", key="bq")
     with c2:
-        cops={c.nombre:c.id for c in cats}
-        cf=st.selectbox("Cat:",["Todas"]+list(cops.keys()),key="cf")
-    with c3: ord=st.selectbox("Ord:",["Nombre","Precio ↑","Precio ↓","Stock"],key="or")
-    
-    cid = cops.get(cf) if cf!="Todas" else None
-    lista=st.session_state.gestor_prod.buscar_productos(termino=busq,categoria_id=cid)
-    if ord=="Nombre": lista.sort(key=lambda x:x.nombre)
-    elif ord=="Precio ↑": lista.sort(key=lambda x:x.precio_venta)
-    elif ord=="Precio ↓": lista.sort(key=lambda x:x.precio_venta,reverse=True)
-    elif ord=="Stock": lista.sort(key=lambda x:x.stock)
-    
-    st.markdown(f"**{len(lista)} prod.**"); st.markdown("---")
+        cf = st.selectbox("Categoría:", ["Todas"] + list(ids_categoria.keys()), key="cf")
+    with c3:
+        orden = st.selectbox("Ordenar:", ["Nombre", "Precio ↑", "Precio ↓", "Stock"], key="or")
+
+    cid = ids_categoria.get(cf) if cf != "Todas" else None
+    lista = st.session_state.gestor_prod.buscar_productos(termino=busq, categoria_id=cid)
+    claves_orden = {
+        "Nombre": (lambda x: x.nombre.lower(), False),
+        "Precio ↑": (lambda x: x.precio_venta, False),
+        "Precio ↓": (lambda x: x.precio_venta, True),
+        "Stock": (lambda x: x.stock, False),
+    }
+    clave, descendente = claves_orden[orden]
+    lista = sorted(lista, key=clave, reverse=descendente)
+
+    st.markdown(f"**{len(lista)} productos**")
+    st.markdown("---")
     if lista:
-        cols=st.columns(3)
-        for i,p in enumerate(lista):
-            with cols[i%3]:
+        cols = st.columns(3)
+        for i, p in enumerate(lista):
+            with cols[i % 3]:
                 mostrar_producto(p)
-                cb1,cb2=st.columns(2)
+                cb1, cb2 = st.columns(2)
                 with cb1:
-                    if st.button("✏️",key=f"e{p.id}",width='stretch'): st.session_state.edit_id=p.id; st.rerun()
+                    if st.button("✏️", key=f"e{p.id}", width="stretch", help="Editar"):
+                        st.session_state.edit_id = p.id
+                        st.rerun()
                 with cb2:
-                    if st.button("🗑️",key=f"d{p.id}",width='stretch'):
-                        if st.session_state.gestor_prod.eliminar_producto(p.id): invalidate_cache(); st.success("Eliminado"); st.rerun()
+                    if st.button("🗑️", key=f"d{p.id}", width="stretch", help="Eliminar"):
+                        if st.session_state.gestor_prod.eliminar_producto(p.id):
+                            invalidate_cache()
+                            st.rerun()
         st.markdown("---")
-        df_e=pd.DataFrame([{'ID':pp.id,'Nombre':pp.nombre,'Venta':pp.precio_venta,'Stock':pp.stock,'Cat':pp.categoria.nombre if pp.categoria else ''} for pp in lista])
-        st.download_button("📥 CSV", df_e.to_csv(index=False,encoding='utf-8-sig'), f"catalogo_{datetime.now():%Y%m%d_%H%M%S}.csv", mime="text/csv")
-    else: st.info("Sin resultados")
+        df_e = pd.DataFrame(
+            [
+                {
+                    "ID": pp.id,
+                    "Nombre": pp.nombre,
+                    "Venta": pp.precio_venta,
+                    "Stock": pp.stock,
+                    "Categoría": pp.categoria.nombre if pp.categoria else "",
+                }
+                for pp in lista
+            ]
+        )
+        st.download_button(
+            "📥 CSV",
+            df_e.to_csv(index=False, encoding="utf-8-sig"),
+            f"catalogo_{datetime.now():%Y%m%d_%H%M%S}.csv",
+            mime="text/csv",
+        )
+    else:
+        st.info("Sin resultados")
 
 # ============================================================
 # NUEVO PRODUCTO
 # ============================================================
 elif opcion == "➕ Nuevo":
     st.header("➕ Nuevo Producto")
+    if not cats:
+        st.warning("Primero crea al menos una categoría en 🏷️ Categorías.")
+        st.stop()
+    ids_categoria = {c.nombre: c.id for c in cats}
     with st.form("np"):
-        c1,c2=st.columns(2)
-        with c1: nom=st.text_input("Nombre *"); desc=st.text_area("Descripción",height=70); costo=st.number_input("Costo ($)",min_value=0.,step=.01); vta=st.number_input("Venta ($)",min_value=0.,step=.01)
+        c1, c2 = st.columns(2)
+        with c1:
+            nom = st.text_input("Nombre *")
+            desc = st.text_area("Descripción", height=70)
+            costo = st.number_input("Costo ($)", min_value=0.0, step=0.01)
+            vta = st.number_input("Venta ($)", min_value=0.0, step=0.01)
         with c2:
-            sk=st.number_input("Stock",min_value=0,step=1)
-            if cats: cops={c.nombre:c.id for c in cats}; csel=st.selectbox("Categoría *",list(cops.keys()))
-            ta=st.text_input("Talla"); co=st.text_input("Color"); ma=st.text_input("Marca")
-        img_url=st.text_input("URL imagen",placeholder="https://...")
-        img_f=st.file_uploader("O sube",type=["jpg","jpeg","png","webp"])
-        if st.form_submit_button("💾 Guardar",width='stretch',type="primary"):
-            if not nom: st.error("Nombre requerido")
-            else:
-                try:
-                    url=img_to_base64(img_f) if img_f else img_url
-                    st.session_state.gestor_prod.crear_producto(nom,desc,costo,vta,sk,cops[csel],ta,co,ma,url)
-                    invalidate_cache(); st.success(f"✅ '{nom}' creado!"); st.balloons()
-                except Exception as e: st.error(f"Error: {e}")
+            sk = st.number_input("Stock", min_value=0, step=1)
+            csel = st.selectbox("Categoría *", list(ids_categoria.keys()))
+            ta = st.text_input("Talla")
+            co = st.text_input("Color")
+            ma = st.text_input("Marca")
+        img_url = st.text_input("URL imagen", placeholder="https://...")
+        img_f = st.file_uploader("O sube una imagen (máx. 2 MB)", type=["jpg", "jpeg", "png", "webp"])
+        guardar = st.form_submit_button("💾 Guardar", width="stretch", type="primary")
+    if guardar:
+        try:
+            st.session_state.gestor_prod.crear_producto(
+                nom, desc, costo, vta, int(sk), ids_categoria[csel], ta, co, ma, imagen_subida(img_f, img_url)
+            )
+            invalidate_cache()
+            st.success(f"✅ '{nom}' creado")
+            st.balloons()
+        except (ErrorValidacion, ValueError) as e:
+            st.error(f"❌ {e}")
 
 # ============================================================
 # CATEGORÍAS
 # ============================================================
-elif opcion == "🏷️ Cats":
+elif opcion == "🏷️ Categorías":
     st.header("🏷️ Categorías")
-    c1,c2=st.columns([1,2])
+    c1, c2 = st.columns([1, 2])
     with c1:
         st.subheader("➕ Nueva")
         with st.form("nc"):
-            nc=st.text_input("Nombre *"); nd=st.text_area("Descripción")
-            if st.form_submit_button("Crear",width='stretch'):
-                if nc:
-                    try: st.session_state.gestor_cat.crear_categoria(nc,nd); invalidate_cache(); st.success(f"✅ '{nc}'"); st.rerun()
-                    except Exception as e: st.error(f"Error: {e}")
+            nc = st.text_input("Nombre *")
+            nd = st.text_area("Descripción")
+            crear = st.form_submit_button("Crear", width="stretch")
+        if crear:
+            try:
+                st.session_state.gestor_cat.crear_categoria(nc, nd)
+                invalidate_cache()
+                st.rerun()
+            except ErrorValidacion as e:
+                st.error(f"❌ {e}")
     with c2:
         st.subheader("📋 Existentes")
-        for cat in st.session_state.gestor_cat.obtener_todas_categorias():
-            with st.expander(f"📁 {cat.nombre} ({len(cat.productos)})"):
+        for cat in cats:
+            activos = [pr for pr in cat.productos if pr.activo]
+            with st.expander(f"📁 {cat.nombre} ({len(activos)})"):
                 st.write(f"**ID:** {cat.id} | {cat.descripcion or ''}")
-                if cat.productos:
-                    for pr in cat.productos[:8]: st.write(f"  • {pr.nombre} - ${pr.precio_venta:.2f}")
-                if st.button("🗑️",key=f"dc{cat.id}"):
-                    if len(cat.productos)==0 and st.session_state.gestor_cat.eliminar_categoria(cat.id): invalidate_cache(); st.success("Eliminada"); st.rerun()
-                    else: st.error("Tiene productos")
+                for pr in activos[:8]:
+                    st.write(f"  • {pr.nombre} - ${pr.precio_venta:.2f}")
+                if st.button("🗑️ Eliminar categoría", key=f"dc{cat.id}"):
+                    if st.session_state.gestor_cat.eliminar_categoria(cat.id):
+                        invalidate_cache()
+                        st.rerun()
+                    else:
+                        st.error("No se puede eliminar: tiene productos activos.")
 
 # ============================================================
 # VENTAS
 # ============================================================
 elif opcion == "💰 Venta":
     st.header("💰 Registrar Venta")
-    if 'cart' not in st.session_state: st.session_state.cart=[]
-    disp=[p for p in get_productos() if p.stock>0]
-    
+    carrito = st.session_state.cart
+
     st.subheader("🛒 Carrito")
-    if st.session_state.cart:
-        total=0
-        for i,it in enumerate(st.session_state.cart):
-            sub=it['cant']*it['precio']; total+=sub
-            st.markdown(f'<div class="cart-item"><strong>{it["nombre"]}</strong> x{it["cant"]} = <strong>${sub:.2f}</strong></div>',unsafe_allow_html=True)
-            if st.button("❌",key=f"rc{i}"): st.session_state.cart.pop(i); st.rerun()
-        st.markdown(f'<div class="cart-total"><h3 style="margin:0">💰 Total: ${total:.2f}</h3></div>',unsafe_allow_html=True)
+    if carrito:
+        total = 0
+        for i, it in enumerate(carrito):
+            sub = it["cant"] * it["precio"]
+            total += sub
+            st.markdown(
+                f'<div class="cart-item"><strong>{texto_seguro(it["nombre"])}</strong> '
+                f'x{it["cant"]} = <strong>${sub:.2f}</strong></div>',
+                unsafe_allow_html=True,
+            )
+            if st.button("❌ Quitar", key=f"rc{i}"):
+                carrito.pop(i)
+                st.rerun()
+        st.markdown(
+            f'<div class="cart-total"><h3 style="margin:0">💰 Total: ${total:.2f}</h3></div>',
+            unsafe_allow_html=True,
+        )
         st.markdown("---")
-        c1,c2=st.columns(2)
-        with c1: cli=st.text_input("Cliente")
-        with c2: met=st.selectbox("Pago",["Efectivo","Tarjeta","Transferencia","Otro"])
-        nt=st.text_area("Notas")
-        if st.button("✅ Finalizar",width='stretch',type="primary"):
-            ok=0
-            for it in st.session_state.cart:
-                if st.session_state.gestor_trans.registrar_venta(it['id'],it['cant'],cli or None,f"Método:{met}. {nt}"): ok+=1
-            if ok: invalidate_cache(); st.success(f"✅ {ok} venta(s). Total: ${total:.2f}"); st.balloons(); st.session_state.cart=[]; st.rerun()
-            else: st.error("Error en ventas")
-        if st.button("🗑️ Vaciar",width='stretch'): st.session_state.cart=[]; st.rerun()
-    else: st.info("🛒 Vacío")
-    
-    st.markdown("---"); st.subheader("📦 Agregar")
-    if disp:
-        c1,c2,c3=st.columns([3,2,2])
-        with c1: opts={f"{p.nombre} - ${p.precio_venta:.2f} (S:{p.stock})":p for p in disp}; sel=st.selectbox("",list(opts.keys()),key="ca")
-        with c2: obj=opts[sel]; qty=st.number_input("Cant:",min_value=1,max_value=obj.stock,value=1,step=1,key="cq")
-        with c3: st.markdown("<br>",unsafe_allow_html=True)
-        if st.button("🛒 Agregar",width='stretch'): st.session_state.cart.append({'id':obj.id,'nombre':obj.nombre,'precio':obj.precio_venta,'cant':qty}); st.success(f"✅ {obj.nombre}"); st.rerun()
-    else: st.warning("⚠️ Sin stock")
-    
-    st.markdown("---"); st.subheader("🕐 Últimas")
-    vs=[v for v in st.session_state.gestor_trans.obtener_todas_transacciones(5) if v.tipo=='venta']
-    if vs:
-        for v in vs: st.write(f"• {v.producto.nombre if v.producto else 'N/A'} - {abs(v.cantidad)} un. - ${abs(v.total):.2f}")
-    else: st.info("Sin ventas")
+        c1, c2 = st.columns(2)
+        with c1:
+            cli = st.text_input("Cliente")
+        with c2:
+            met = st.selectbox("Pago", METODOS_PAGO)
+        nt = st.text_area("Notas")
+        if st.button("✅ Finalizar", width="stretch", type="primary"):
+            try:
+                items = [ItemVenta(it["id"], it["cant"]) for it in carrito]
+                notas = f"Método: {met}. {nt}".strip()
+                ventas = st.session_state.gestor_trans.registrar_venta_carrito(items, cli or None, notas)
+                invalidate_cache()
+                st.session_state.cart = []
+                st.session_state.mensaje_venta = f"✅ {len(ventas)} línea(s) vendidas. Total: ${total:.2f}"
+                st.rerun()
+            except ErrorValidacion as e:
+                st.error(f"❌ No se registró ninguna venta. {e}")
+        if st.button("🗑️ Vaciar", width="stretch"):
+            st.session_state.cart = []
+            st.rerun()
+    else:
+        st.info("🛒 Vacío")
+    if st.session_state.get("mensaje_venta"):
+        st.success(st.session_state.pop("mensaje_venta"))
+
+    st.markdown("---")
+    st.subheader("📦 Agregar")
+    en_carrito = {}
+    for it in carrito:
+        en_carrito[it["id"]] = en_carrito.get(it["id"], 0) + it["cant"]
+    disponibles = [p for p in get_productos() if p.stock - en_carrito.get(p.id, 0) > 0]
+    if disponibles:
+        opciones = {
+            f"{p.nombre} - ${p.precio_venta:.2f} (disp.: {p.stock - en_carrito.get(p.id, 0)})": p
+            for p in disponibles
+        }
+        c1, c2 = st.columns([3, 2])
+        with c1:
+            sel = st.selectbox("Producto", list(opciones.keys()), key="ca")
+        obj = opciones[sel]
+        restante = obj.stock - en_carrito.get(obj.id, 0)
+        with c2:
+            qty = st.number_input("Cantidad", min_value=1, max_value=restante, value=1, step=1, key="cq")
+        if st.button("🛒 Agregar", width="stretch"):
+            carrito.append({"id": obj.id, "nombre": obj.nombre, "precio": obj.precio_venta, "cant": int(qty)})
+            st.rerun()
+    else:
+        st.warning("⚠️ No queda stock disponible")
+
+    st.markdown("---")
+    st.subheader("🕐 Últimas ventas")
+    ultimas = st.session_state.gestor_trans.obtener_ultimas_ventas(5)
+    if ultimas:
+        for v in ultimas:
+            nombre = v.producto.nombre if v.producto else "N/A"
+            st.write(f"• {nombre} - {abs(v.cantidad)} un. - ${abs(v.total):.2f}")
+    else:
+        st.info("Sin ventas")
 
 # ============================================================
 # REPORTES
@@ -397,51 +565,97 @@ elif opcion == "💰 Venta":
 elif opcion == "📈 Reportes":
     st.header("📈 Reportes")
     st.subheader("📊 KPIs")
-    tp=get_productos()
-    c1,c2,c3,c4=st.columns(4)
-    with c1: st.metric("Valor Inv.", f"${sum(p.precio_costo*p.stock for p in tp):,.2f}")
-    with c2: st.metric("Potencial", f"${sum(p.precio_venta*p.stock for p in tp):,.2f}")
-    with c3: st.metric("Ganancia Pot.", f"${sum(p.ganancia*p.stock for p in tp):,.2f}")
-    with c4: st.metric("Margen Prom.", f"{sum(p.margen_ganancia for p in tp)/len(tp):.1f}%" if tp else "0%")
-    
-    st.markdown("---"); c1,c2=st.columns(2)
+    tp = get_productos()
+    c1, c2, c3, c4 = st.columns(4)
     with c1:
-        st.subheader("🏆 Top")
-        if tp:
-            df=pd.DataFrame([{'Producto':p.nombre[:18],'Ganancia':p.ganancia} for p in tp]).sort_values('Ganancia',ascending=False).head(8)
-            fig=px.bar(df,x='Ganancia',y='Producto',orientation='h',color='Ganancia',color_continuous_scale='Viridis')
-            fig.update_layout(height=400,margin=dict(l=20,r=20,t=30,b=20))
-            st.plotly_chart(fig, width='stretch')
+        st.metric("Valor Inv.", f"${sum(p.precio_costo * p.stock for p in tp):,.2f}")
     with c2:
-        st.subheader("📦 Stock")
-        if tp and cats:
-            df=pd.DataFrame([{'Cat':p.categoria.nombre if p.categoria else 'Sin','Stock':p.stock} for p in tp]).groupby('Cat')['Stock'].sum().reset_index()
-            fig=px.pie(df,values='Stock',names='Cat',hole=.3,color_discrete_sequence=px.colors.qualitative.Pastel)
-            st.plotly_chart(fig, width='stretch')
+        st.metric("Potencial", f"${sum(p.precio_venta * p.stock for p in tp):,.2f}")
+    with c3:
+        st.metric("Ganancia Pot.", f"${sum(p.ganancia * p.stock for p in tp):,.2f}")
+    with c4:
+        st.metric("Margen Prom.", f"{sum(p.margen_ganancia for p in tp) / len(tp):.1f}%" if tp else "0%")
+
     st.markdown("---")
-    if st.button("📊 Excel"):
-        df=pd.DataFrame([{'ID':p.id,'Nombre':p.nombre,'Cat':p.categoria.nombre if p.categoria else '','Venta':p.precio_venta,'Ganancia':p.ganancia,'Margen%':round(p.margen_ganancia,2),'Stock':p.stock} for p in tp])
-        out=BytesIO()
-        with pd.ExcelWriter(out,engine='xlsxwriter') as w: df.to_excel(w,sheet_name='Reporte',index=False)
-        st.download_button("📥 Descargar",out.getvalue(),f"reporte_{datetime.now():%Y%m%d_%H%M%S}.xlsx",mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+    c1, c2 = st.columns(2)
+    with c1:
+        st.subheader("🏆 Top ganancia por unidad")
+        if tp:
+            df = (
+                pd.DataFrame([{"Producto": p.nombre[:18], "Ganancia": p.ganancia} for p in tp])
+                .sort_values("Ganancia", ascending=False)
+                .head(8)
+            )
+            fig = px.bar(df, x="Ganancia", y="Producto", orientation="h", color="Ganancia", color_continuous_scale="Viridis")
+            fig.update_layout(height=400, margin=dict(l=20, r=20, t=30, b=20))
+            st.plotly_chart(fig, width="stretch")
+    with c2:
+        st.subheader("📦 Stock por categoría")
+        if tp:
+            df = (
+                pd.DataFrame([{"Categoría": p.categoria.nombre if p.categoria else "Sin", "Stock": p.stock} for p in tp])
+                .groupby("Categoría")["Stock"]
+                .sum()
+                .reset_index()
+            )
+            fig = px.pie(df, values="Stock", names="Categoría", hole=0.3, color_discrete_sequence=px.colors.qualitative.Pastel)
+            st.plotly_chart(fig, width="stretch")
+    st.markdown("---")
+    if tp:
+        df = pd.DataFrame(
+            [
+                {
+                    "ID": p.id,
+                    "Nombre": p.nombre,
+                    "Categoría": p.categoria.nombre if p.categoria else "",
+                    "Venta": p.precio_venta,
+                    "Ganancia": p.ganancia,
+                    "Margen%": round(p.margen_ganancia, 2),
+                    "Stock": p.stock,
+                }
+                for p in tp
+            ]
+        )
+        out = BytesIO()
+        with pd.ExcelWriter(out, engine="xlsxwriter") as w:
+            df.to_excel(w, sheet_name="Reporte", index=False)
+        st.download_button(
+            "📊 Descargar Excel",
+            out.getvalue(),
+            f"reporte_{datetime.now():%Y%m%d_%H%M%S}.xlsx",
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        )
 
 # ============================================================
 # CONFIG
 # ============================================================
 elif opcion == "⚙️ Config":
     st.header("⚙️ Configuración")
-    c1,c2=st.columns(2)
+    c1, c2 = st.columns(2)
     with c1:
         st.markdown("### 💾 Datos")
-        if st.button("🗑️ Limpiar DB",width='stretch'):
-            if os.path.exists('tienda.db'): os.remove('tienda.db'); invalidate_cache(); st.success("✅ DB limpia"); st.balloons()
+        confirmar = st.checkbox("Entiendo que se borrarán todos los productos, categorías y ventas")
+        if st.button("🗑️ Vaciar base de datos", width="stretch", disabled=not confirmar):
+            reset_db()
+            invalidate_cache()
+            st.session_state.cart = []
+            st.session_state.mensaje_config = "✅ Base de datos vaciada"
+            st.rerun()
+        if st.button("🧪 Cargar datos de demostración", width="stretch"):
+            cargar_datos_demo()
+            invalidate_cache()
+            st.session_state.mensaje_config = "✅ Datos de demostración cargados"
+            st.rerun()
+        if st.session_state.get("mensaje_config"):
+            st.success(st.session_state.pop("mensaje_config"))
     with c2:
         st.markdown("### 📊 Info")
         st.write(f"**Fecha:** {datetime.now():%Y-%m-%d %H:%M}")
-        st.write(f"**Productos:** {len(prods)} · **Cat:** {len(cats)}")
-        if vi.total: st.write(f"**Ventas:** ${vi.total:.2f}")
+        st.write(f"**Productos:** {len(prods)} · **Categorías:** {len(cats)}")
+        if vi.total:
+            st.write(f"**Ventas:** ${vi.total:.2f}")
     st.markdown("---")
-    st.markdown("**v3.0** · Caché · Streamlit · Docker · Dark mode · Multi-carrito")
+    st.markdown("**v3.1** · Streamlit · SQLite · Docker · Dark mode · Carrito")
 
 st.markdown("---")
 st.markdown('<div class="footer">Fashion Store Manager</div>', unsafe_allow_html=True)
