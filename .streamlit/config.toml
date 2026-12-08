@@ -1,0 +1,54 @@
+# Sistema de diseño "boutique editorial"
+# Tokens: terracota (primario), salvia (éxito), azul marino y arena (apoyo),
+# marfil cálido (fondo claro) y tinta (fondo oscuro).
+
+[client]
+toolbarMode = "minimal"
+
+[browser]
+gatherUsageStats = false
+
+[server]
+maxUploadSize = 2
+
+[theme]
+font = "Inter:https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap, sans-serif"
+headingFont = "Fraunces:https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,600&display=swap, serif"
+headingFontWeights = [600, 600, 500]
+baseFontSize = 15
+baseRadius = "10px"
+buttonRadius = "10px"
+showWidgetBorder = true
+showSidebarBorder = true
+chartCategoricalColors = ["#B4532A", "#4F7A63", "#2F4B6E", "#C9A46A", "#7D4E6B", "#6B7A86", "#D98B6A", "#8FAE8B"]
+chartSequentialColors = ["#F6E7DE", "#EDCDBA", "#E3B296", "#D99772", "#CF7C4E", "#C2683D", "#B4532A", "#9A4523", "#7F381C", "#642B15"]
+
+[theme.light]
+primaryColor = "#B4532A"
+backgroundColor = "#FAF7F2"
+secondaryBackgroundColor = "#F1ECE4"
+textColor = "#1F1B16"
+borderColor = "#E2D9CC"
+linkColor = "#9A4523"
+greenColor = "#3F7D58"
+redColor = "#B42318"
+orangeColor = "#B7791F"
+blueColor = "#2F4B6E"
+
+[theme.light.sidebar]
+backgroundColor = "#F3EEE6"
+
+[theme.dark]
+primaryColor = "#B4532A"
+backgroundColor = "#16130F"
+secondaryBackgroundColor = "#221D18"
+textColor = "#F3EEE7"
+borderColor = "#3A322A"
+linkColor = "#E89A76"
+greenColor = "#7FB894"
+redColor = "#F07A6E"
+orangeColor = "#E0A84F"
+blueColor = "#8FAAD0"
+
+[theme.dark.sidebar]
+backgroundColor = "#1B1713"

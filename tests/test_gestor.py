@@ -153,9 +153,47 @@ def test_datos_demo_usan_la_categoria_correcta(db_path, gestores):
     assert len(gc.obtener_todas_categorias()) == len(CATEGORIAS_DEMO)
     productos = gp.obtener_todos_productos()
     assert len(productos) == len(PRODUCTOS_DEMO)
-    esperado = {p[0]: p[8] for p in PRODUCTOS_DEMO}
+    esperado = {d.nombre: d.categoria for d in PRODUCTOS_DEMO}
     for p in productos:
         assert p.categoria.nombre == esperado[p.nombre]
+
+
+def test_historial_demo_cuadra_con_el_stock(db_path, gestores):
+    gp, _, gt = gestores
+    cargar_datos_demo(db_path)
+    por_nombre = {d.nombre: d for d in PRODUCTOS_DEMO}
+    for p in gp.obtener_todos_productos():
+        assert p.stock == por_nombre[p.nombre].stock_final
+    vendidos = {v.nombre: v.unidades for v in gt.productos_mas_vendidos(limite=50)}
+    assert vendidos == {d.nombre: d.vendidos for d in PRODUCTOS_DEMO}
+    diarias = gt.ventas_por_dia(30)
+    assert sum(d.unidades for d in diarias) == sum(d.vendidos for d in PRODUCTOS_DEMO)
+    assert round(sum(d.total for d in diarias), 2) == sum(d.vendidos * d.venta for d in PRODUCTOS_DEMO)
+
+
+def test_demo_sin_historial_deja_stock_final_y_sin_ventas(db_path, gestores):
+    gp, _, gt = gestores
+    cargar_datos_demo(db_path, con_historial=False)
+    assert gt.obtener_todas_transacciones() == []
+    assert sum(p.stock for p in gp.obtener_todos_productos()) == sum(d.stock_final for d in PRODUCTOS_DEMO)
+
+
+def test_ventas_por_dia_rellena_dias_sin_ventas(gestores, producto):
+    _, _, gt = gestores
+    gt.registrar_venta(producto.id, 2)
+    diarias = gt.ventas_por_dia(7)
+    assert len(diarias) == 7
+    assert diarias[-1].total == 40 and diarias[-1].unidades == 2
+    assert all(d.total == 0 for d in diarias[:-1])
+
+
+def test_productos_mas_vendidos_ordena_por_unidades(gestores, producto, categoria):
+    gp, _, gt = gestores
+    otro = gp.crear_producto("Pantalón", "", 10, 30, 10, categoria.id)
+    gt.registrar_venta(producto.id, 1)
+    gt.registrar_venta(otro.id, 3)
+    top = gt.productos_mas_vendidos()
+    assert [(t.nombre, t.unidades, t.total) for t in top] == [("Pantalón", 3, 90), ("Camisa Test", 1, 20)]
 
 
 def test_reset_db_vacia_todo(db_path, gestores):
